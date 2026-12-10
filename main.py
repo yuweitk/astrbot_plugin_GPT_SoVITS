@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import random
+import time
 
 from astrbot.api import logger
 from astrbot.api.event import filter
@@ -31,8 +32,15 @@ class GPTSoVITSPlugin(Star):
         self.translator = Translator(self.cfg)
         self.service = GPTSoVITSService(self.cfg, self.client, self.local_data)
         self.scope = ScopeManager(self.cfg)
-        # 后台补发语音的任务集合：持有引用防止被 GC 回收
-        self._bg_tasks: set[asyncio.Task] = set()
+        # 每会话一把发送锁：保证同一会话内的消息严格串行，
+        # 语音合成慢时后续消息会等待，而不是抢先发出导致因果错乱。
+        self._session_locks: dict[str, asyncio.Lock] = {}
+
+        # 「agent 任务」判定：umo -> (本轮用户消息 id, 最近一次工具调用时间)
+        # 关键：判据必须绑定到「这一轮消息」，不能用固定时长的窗口。
+        # 否则 agent 任务结束后的一两句闲聊也会被连坐静音。
+        self._agent_turn: dict[str, tuple[str, float]] = {}
+
 
     async def initialize(self):
         if self.cfg.enabled:
@@ -73,13 +81,105 @@ class GPTSoVITSPlugin(Star):
 
         return entry.to_params() if entry else None
 
+    @staticmethod
+    def _turn_key(event: AstrMessageEvent) -> str:
+        """本轮用户消息的唯一标识，用来把状态绑定到「这一轮」。"""
+        msg_obj = getattr(event, "message_obj", None)
+        mid = getattr(msg_obj, "message_id", None)
+        return str(mid) if mid else ""
+
+    @filter.on_using_llm_tool()
+    async def _watch_tool_calls(self, event: AstrMessageEvent, tool, tool_args) -> None:
+        """记录「这一轮消息」是否发起过工具调用。
+
+        判据必须是工具调用本身：
+        - 不能用 on_llm_response：内核里它只在 tools_call_name 为空时才触发；
+        - 也不能用固定时间窗口：任务结束后紧接着的闲聊会被连坐静音。
+        所以记下 (本轮消息 id, 时间)，装饰阶段比对是不是同一轮消息。
+        """
+        if not self.cfg.enabled:
+            return
+        if not self.cfg.agent_silence.enabled:
+            return
+        try:
+            umo = str(event.unified_msg_origin)
+            key = self._turn_key(event)
+            prev = self._agent_turn.get(umo)
+            self._agent_turn[umo] = (key, time.time())
+            if self.cfg.agent_silence.log and (prev is None or prev[0] != key):
+                logger.info("[GSV] 本轮发起工具调用 → 视为 agent 任务，不合成语音")
+        except Exception as exc:
+            logger.warning(f"[GSV] 记录工具调用状态失败：{type(exc).__name__}: {exc}")
+
+    def _in_agent_task(self, event: AstrMessageEvent) -> bool:
+        """当前这一轮是否属于 agent 任务。
+
+        三种模式：
+          turn   按消息轮次判断（默认）——只有真正调用了工具的那一轮静音，
+                 任务结束后紧接着的闲聊会正常合成语音。
+          window 固定时长窗口——最后一次工具调用后 window_seconds 秒内都静音，
+                 即最初那版 180 秒的行为，适合连续指挥、追问不断的情况。
+          both   两者取并集，最严格：同一轮静音，且任务结束后一段时间内也静音。
+        """
+        cfg = self.cfg.agent_silence
+        if not cfg.enabled:
+            return False
+
+        rec = self._agent_turn.get(str(event.unified_msg_origin))
+        if rec is None:
+            return False
+
+        rec_key, ts = rec
+        mode = str(cfg.mode or "turn").strip().lower()
+
+        try:
+            window = float(cfg.window_seconds)
+        except (TypeError, ValueError):
+            window = 180.0
+        within_window = (time.time() - ts) <= window
+
+        if mode == "window":
+            return within_window
+
+        key = self._turn_key(event)
+        if key and rec_key:
+            same_turn = key == rec_key
+        else:
+            # 拿不到消息 id 时退回兜底窗口（同一轮内必定很接近）
+            try:
+                fallback = float(cfg.fallback_seconds)
+            except (TypeError, ValueError):
+                fallback = 60.0
+            same_turn = (time.time() - ts) <= fallback
+
+        if mode == "both":
+            return same_turn or within_window
+        return same_turn
+
     @filter.on_decorating_result(priority=14)
     async def on_decorating_result(self, event: AstrMessageEvent):
-        """消息入口"""
+        """消息入口。
+
+        这里是「同步等待合成」的写法，和原版一致。
+        同步阻塞有一个重要副作用：同一会话的后续消息必须等本次处理完，
+        因此消息顺序天然与产生顺序一致，不会出现"结果抢在过程前面"。
+
+        唯一改动是最后一段：改用平台主动发送（send_by_session），
+        不依赖事件生命周期与 msg_id 时效，所以合成再久也不会把消息弄丢。
+        """
         if not self.cfg.enabled:
             return
         if not self.scope.is_allowed(event.unified_msg_origin):
             return
+
+        # agent 任务期间：不合成、不等待，文字走正常流程立即送达。
+        # 注意这里必须 return 而不是清空 chain —— chain 保持原样，
+        # 交由后续流程把文字发出去，所以他看到的每一条都是即时的。
+        if self._in_agent_task(event):
+            if self.cfg.agent_silence.log:
+                logger.info("[GSV] agent 任务进行中，跳过语音合成（文字即时发送）")
+            return
+
         cfg = self.cfg.auto
 
         result = event.get_result()
@@ -110,98 +210,70 @@ class GPTSoVITSPlugin(Star):
         if len(combined_text) > cfg.max_msg_len:
             return
 
-        # 不再同步等待合成：TTS 单句可能要几十秒，同步等待会让消息错过发送窗口，
-        # 表现为"音频保存了但没发出"。改为后台合成，再用平台主动发送补上，
-        # 既不受事件生命周期限制，也保证先语音后文字的顺序。
+        umo = str(event.unified_msg_origin)
+        # 同一会话内串行：前一条（含语音合成）发完，才处理下一条
+        lock = self._session_locks.setdefault(umo, asyncio.Lock())
+        async with lock:
+            await self._synthesize_and_send(event, chain, combined_text, umo)
+            chain.clear()
+
+    async def _synthesize_and_send(
+        self,
+        event: AstrMessageEvent,
+        chain: list,
+        combined_text: str,
+        umo: str,
+    ) -> None:
+        """合成并发送：先语音后文字。失败时保持原链不动，交由正常流程发文字。"""
         params = await self._get_emotion_params(event, combined_text)
 
+        # 合成文本 / 附带显示文本
         if self.cfg.translate.enabled:
             tts_text, display_text = await self.translator.prepare(event, combined_text)
         else:
             tts_text, display_text = combined_text, None
 
-        # 清空原链，避免文字被单独抢先发出；由后台任务统一发送。
-        fallback_text = combined_text
-        umo = event.unified_msg_origin
-        chain.clear()
-
-        task = asyncio.create_task(
-            self._background_tts_send(
-                event, tts_text, params, display_text, fallback_text, umo
-            )
-        )
-        self._bg_tasks.add(task)
-        task.add_done_callback(self._bg_tasks.discard)
-
-    async def _background_tts_send(
-        self,
-        event: AstrMessageEvent,
-        tts_text: str,
-        params: dict | None,
-        display_text: str | None,
-        fallback_text: str,
-        umo: str,
-    ) -> None:
-        """后台合成语音，然后一次性发送 [语音, 文字]。
-
-        TTS 服务可能极慢（实测单句 18~60 秒），同步等待会让消息错过发送窗口。
-        这里改为后台合成 + 平台主动发送（send_by_session），不依赖事件生命周期，
-        顺序保证「语音在前、文字在后」。
-
-        任何环节失败都兜底发送纯文字，绝不出现"什么都没收到"。
-        """
-        components: list = []
+        # 同步等待：保证顺序，且失败时原文字照常发送
+        res = await self.service.inference(tts_text, extra_params=params)
+        if not bool(res):
+            return
 
         try:
-            res = await self.service.inference(tts_text, extra_params=params)
+            record = self._to_record(res)
         except Exception as exc:
-            logger.warning(f"[GSV] 后台合成异常：{type(exc).__name__}: {exc}")
-            res = None
+            logger.warning(f"[GSV] 构造语音组件失败：{type(exc).__name__}: {exc}")
+            return
 
-        if res is not None and bool(res):
-            try:
-                components.append(self._to_record(res))
-            except Exception as exc:
-                logger.warning(f"[GSV] 构造语音组件失败：{type(exc).__name__}: {exc}")
+        # 先发语音
+        if await self._send_by_platform(umo, [record]):
+            logger.info("[GSV] 语音已发送")
+        else:
+            logger.warning("[GSV] 语音发送失败")
 
-        # 文字部分：优先用译文模板，拿不到就用原文
-        note: str | None = None
-        if self.cfg.translate.enabled and self.cfg.translate.keep_text and display_text:
+        # 再发文字（原译文/原文），间隔确保顺序稳定
+        note = ""
+        if (
+            self.cfg.translate.enabled
+            and self.cfg.translate.keep_text
+            and display_text
+        ):
             template = self.cfg.translate.text_template or "{text}"
             try:
                 note = template.format(text=display_text)
             except (KeyError, IndexError):
                 note = display_text
-
-        if not components:
-            # 合成失败或组件构造失败：只发文字，保证内容不丢
-            logger.warning("[GSV] 语音合成失败，改为发送纯文字")
-            note = note or fallback_text
-            sent = await self._send_by_platform(umo, [Plain(note)], event)
-            if sent:
-                logger.info("[GSV] 已发送纯文字（语音合成失败兜底）")
-            else:
-                logger.error("[GSV] 主动发送失败，消息未能送达")
-            return
-
-        # 关键：QQ 官方把 Record + Plain 合并成一条 msg_type=7 的语音消息时，
-        # 随附文字不会显示。所以拆成两条独立消息：先语音，再文字。
-        voice_sent = await self._send_by_platform(umo, components, event)
-        logger.info(f"[GSV] 语音已发送：{voice_sent}")
-
         if note:
-            # 稍等片刻，确保两条消息顺序稳定
             await asyncio.sleep(0.6)
-            text_sent = await self._send_by_platform(umo, [Plain(note)], event)
-            logger.info(f"[GSV] 文字已发送：{text_sent}")
-            if not text_sent:
-                logger.warning("[GSV] 文字发送失败，语音已送达")
+            if await self._send_by_platform(umo, [Plain(note)]):
+                logger.info("[GSV] 文字已发送")
+            else:
+                logger.warning("[GSV] 文字发送失败")
 
-    async def _send_by_platform(
-        self, umo: str, components: list, event: AstrMessageEvent
-    ) -> bool:
-        """用平台主动发送；拿不到平台时退回 event.send。"""
-        # 优先：可持久化会话 + 平台实例，不受事件生命周期限制
+        # 清空原链，避免 respond 阶段重复发送同一内容
+        chain.clear()
+
+    async def _send_by_platform(self, umo: str, components: list) -> bool:
+        """用平台主动发送，不依赖事件生命周期与 msg_id 时效。"""
         try:
             session = MessageSesion.from_str(umo)
             for platform in self.context.platform_manager.get_insts():
@@ -211,14 +283,7 @@ class GPTSoVITSPlugin(Star):
             logger.warning(f"[GSV] 找不到会话对应的平台：{umo}")
         except Exception as exc:
             logger.warning(f"[GSV] 平台主动发送失败：{type(exc).__name__}: {exc}")
-
-        # 兜底：事件还活着的话直接发
-        try:
-            await event.send(event.chain_result(components))
-            return True
-        except Exception as exc:
-            logger.warning(f"[GSV] event.send 兜底也失败：{type(exc).__name__}: {exc}")
-            return False
+        return False
 
     @filter.command("说", alias={"gsv", "GSV"})
     async def on_command(self, event: AstrMessageEvent):
@@ -262,8 +327,9 @@ class GPTSoVITSPlugin(Star):
     async def on_status(self, event: AstrMessageEvent):
         """查看当前会话的 UMO 与语音开关状态"""
         umo = event.unified_msg_origin
+        agent_state = "agent 任务中（不合成语音）" if self._in_agent_task(event) else "普通会话（按概率合成）"
         yield event.plain_result(
-            f"当前会话 UMO：{umo}\n{self.scope.describe(umo)}"
+            f"当前会话 UMO：{umo}\n{self.scope.describe(umo)}\n模式：{agent_state}"
         )
 
     @filter.command("重启GSV", alias={"重启gsv"})

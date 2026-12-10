@@ -130,6 +130,16 @@ class ScopeConfig(ConfigNode):
     sessions: list[dict[str, Any]]
 
 
+class AgentSilenceConfig(ConfigNode):
+    """agent 任务期间的语音静音策略。"""
+
+    enabled: bool
+    mode: str
+    window_seconds: int
+    fallback_seconds: int
+    log: bool
+
+
 class PluginConfig(ConfigNode):
     enabled: bool
     auto: AutoConfig
@@ -140,6 +150,7 @@ class PluginConfig(ConfigNode):
     translate: TranslateConfig
     cache: CacheConfig
     scope: ScopeConfig
+    agent_silence: AgentSilenceConfig
     entry_storage: list[dict[str, Any]]
 
     _plugin_name: str = "astrbot_plugin_GPT_SoVITS"
@@ -161,6 +172,23 @@ class PluginConfig(ConfigNode):
                 "deny_reply": "",
                 "sessions": [],
             }
+
+        # 兼容旧配置：缺少 agent_silence 段时补默认值
+        if not isinstance(cfg.get("agent_silence"), MutableMapping):
+            cfg["agent_silence"] = {
+                "enabled": True,
+                "mode": "turn",
+                "window_seconds": 180,
+                "fallback_seconds": 60,
+                "log": True,
+            }
+        else:
+            _as = cfg["agent_silence"]
+            _as.setdefault("enabled", True)
+            _as.setdefault("mode", "turn")
+            _as.setdefault("window_seconds", 180)
+            _as.setdefault("fallback_seconds", 60)
+            _as.setdefault("log", True)
 
         super().__init__(cfg)
         self.context = context
