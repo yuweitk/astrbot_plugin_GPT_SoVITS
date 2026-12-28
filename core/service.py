@@ -1,3 +1,4 @@
+import time
 from typing import Any
 
 from astrbot.api import logger
@@ -69,14 +70,22 @@ class GPTSoVITSService:
             )
 
         logger.debug(f"向 GSV 发起 TTS 请求，参数: {params}")
+        t0 = time.monotonic()
         result = await self.client.tts(params)
+        elapsed = time.monotonic() - t0
 
         if bool(result):
             cache_path = self.local_data.save_audio(result.data, params)
             if cache_path:
                 result.file_path = str(cache_path)
+            logger.info(
+                f"TTS 合成完成: {len(text)} 字 -> {result.size / 1024:.0f} KB, 耗时 {elapsed:.1f}s"
+            )
         else:
-            logger.error(f"TTS 推理失败: {result.error}")
+            logger.error(
+                f"TTS 推理失败: {result.error or '未知错误'}"
+                f"（{len(text)} 字, 耗时 {elapsed:.1f}s, 超时设置 {self.client.cfg.timeout}s）"
+            )
 
         return result
 

@@ -53,11 +53,11 @@
       },
       "timeout": {
         "description": "GPT-SoVITS API 请求超时时间",
-        "hint": "单位为秒",
+        "hint": "单位为秒。非流式模式下是整次请求的总超时；开启 streaming_mode 后改为两次数据到达之间的空闲超时（长文本不会再因总时长超时）。",
         "type": "int",
         "slider": {
           "min": 30,
-          "max": 180,
+          "max": 300,
           "step": 1
         },
         "default": 60
@@ -250,7 +250,7 @@
       "streaming_mode": {
         "description": "启用流式返回",
         "type": "bool",
-        "hint": "开启后逐步返回音频流，适合长文本",
+        "hint": "开启后服务端边合成边返回，插件端流式读取（空闲超时，不再受总时长限制），长文本更不容易超时。",
         "default": false
       },
       "seed": {

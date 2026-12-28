@@ -214,8 +214,10 @@ class GPTSoVITSPlugin(Star):
         # 同一会话内串行：前一条（含语音合成）发完，才处理下一条
         lock = self._session_locks.setdefault(umo, asyncio.Lock())
         async with lock:
+            # 注意：这里不能无条件 chain.clear()。
+            # _synthesize_and_send 只在语音真正发送成功后才清空原链；
+            # 合成失败时保留原链，交给正常流程把文字发出去。
             await self._synthesize_and_send(event, chain, combined_text, umo)
-            chain.clear()
 
     async def _synthesize_and_send(
         self,

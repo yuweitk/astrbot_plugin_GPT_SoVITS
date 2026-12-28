@@ -1,5 +1,35 @@
 # 更新日志
 
+## v3.3.1
+
+### 修复 / 优化
+
+- **超时导致语音失败后文字也丢失**（`main.py`）。
+
+  `on_decorating_result` 在调用 `_synthesize_and_send` 后又无条件 `chain.clear()`，
+  合成失败提前 return 时仍会把原链清空，结果语音没发出来、文字也被吞掉。
+  现在只在 `_synthesize_and_send` 内部真正发送成功后才清空原链，失败时文字照常发送。
+
+- **流式返回真正可用了**（`core/client.py`）。
+
+  `default_params.streaming_mode=true` 以前没效果：客户端一直用 `total` 超时 + `resp.read()` 整包读。
+  现在开启后会流式读取（`sock_read` 空闲超时，不再受整次总时长限制），
+  并给服务端流式返回的 WAV 头补上正确的长度字段（原头部 data size 为 0，部分播放器/语音通道会当成空文件）。
+
+- **超时错误信息不再为空**。
+
+  `TimeoutError` 的 `str()` 是空串，之前日志只有 `TTS 推理失败:`。
+  现在会写明超时时长与文本长度，并区分超时 / 网络错误 / 其他异常。
+
+- **客户端串行化 TTS 请求**（`core/client.py`）。
+
+  GSV 无队列，同一时间只处理一个请求。以前并发请求会在服务端排队，排队时间也算进客户端的总超时。
+  现在客户端用一把全局锁串行发送，排队发生在本地、不计入 HTTP 超时，并在等待超过 1s 时打一条日志。
+
+- 合成成功时新增一条日志：字数、音频大小、耗时，方便定位慢请求。
+
+- `_conf_schema.json`：`client.timeout` 滑块上限 180 → 300；补充 `streaming_mode` 与超时的说明文字。
+
 ## v3.3.0
 
 > 本版本为第三方修改版，基于原作者 Zhalslar 的 v3.1.1。详见 [NOTICE.md](NOTICE.md)。
