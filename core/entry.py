@@ -18,6 +18,8 @@ class EmotionEntry(ConfigNode):
     prompt_lang: str
     speed_factor: float
     fragment_interval: float
+    voice: str | None
+    instruct: str | None
 
     def __init__(self, data: dict[str, Any]):
         super().__init__(data)
@@ -30,6 +32,18 @@ class EmotionEntry(ConfigNode):
             "prompt_lang": self.prompt_lang,
             "speed_factor": self.speed_factor,
             "fragment_interval": self.fragment_interval,
+        }
+
+    def to_sf_params(self, default_voice: str = "", instruct_template: str = "") -> dict[str, Any]:
+        """硅基流动 TTS 的参数：音色 / 语速 / 语气指令。"""
+        voice = (self.voice or "").strip() or default_voice
+        instruct = (self.instruct or "").strip()
+        if not instruct and instruct_template and self.name:
+            instruct = instruct_template.format(emotion=self.name)
+        return {
+            "voice": voice,
+            "speed": self.speed_factor,
+            "instruct": instruct,
         }
 
 

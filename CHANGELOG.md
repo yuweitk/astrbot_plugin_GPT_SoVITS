@@ -1,5 +1,37 @@
 # 更新日志
 
+## v3.4.0
+
+### 新增
+
+- **硅基流动 TTS 引擎**（`provider: gsv | siliconflow`）。
+
+  - 新增 `siliconflow` 配置段：`api_key` / `base_url` / `model`（默认 `FunAudioLLM/CosyVoice2-0.5B`）/
+    `voice`（默认 `FunAudioLLM/CosyVoice2-0.5B:claire`）/ `response_format` / `sample_rate` /
+    `speed` / `gain` / `timeout` / `instruct_template`（默认 `用{emotion}的语气说`）。
+  - 新增 `core/siliconflow.py` 客户端（OpenAI 兼容 `/audio/speech`），沿用原插件的中日互译逻辑：
+    中文回复 → 先翻译成日语 → 合成日语语音 → 补发中文原文；日语回复 → 直接合成 → 补中文译文。
+  - 复用本地 GSV 的缓存（`LocalDataManager`）、会话锁、黑白名单、agent 静音等所有逻辑；
+    `provider=siliconflow` 时跳过本地模型加载与 `重启GSV`。
+  - `entry_storage` 新增两个可选字段：`voice`（该情绪的硅基流动音色，留空用默认）、
+    `instruct`（该情绪的语气指令，留空按 `instruct_template` 用情绪名生成）。
+
+- **LLM 情绪标记**（`emotion_marker`），参考 `astrbot_plugin_tts_emotion_router` 的思路做精简融合：
+
+  - `on_llm_request`：在系统提示词里注入「请在回复开头写 `[EMO:情绪名]`，情绪名从情绪条目列表里选」。
+  - 解析、剥离标记（含 `【】`、全角冒号、大小写等变体），并从所有 Plain 段移除，用户和 TTS 都看不到。
+  - 情绪优先级：**情绪标记 > `judge.enabled_llm` LLM 判别 > 关键词匹配**。
+    主 LLM 选情绪不需要额外调一次 LLM 判断。
+  - `gsv_tts` 工具新增可选参数 `emotion`（情绪名），也接受 `message` 里带 `[EMO:xxx]`。
+  - 与 emotion_router 的区别：不复刻它写死的 18 个英文情绪 / 关键词表 / session 状态，
+    直接复用本插件「情绪条目」的 name 作为情绪枚举。
+
+### 其它
+
+- `on_decorating_result` 中把情绪标记的剥离提前，即使本条不合成语音（概率未命中 / agent 任务中 /
+  不在黑白名单）也不会把 `[EMO:xxx]` 漏给用户。
+
+
 ## v3.3.1
 
 ### 修复 / 优化

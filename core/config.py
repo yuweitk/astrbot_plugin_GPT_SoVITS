@@ -140,8 +140,32 @@ class AgentSilenceConfig(ConfigNode):
     log: bool
 
 
+class SiliconFlowConfig(ConfigNode):
+    """硅基流动 TTS（CosyVoice2-0.5B）配置。"""
+
+    api_key: str
+    base_url: str
+    model: str
+    voice: str
+    response_format: str
+    sample_rate: int
+    speed: float
+    gain: float
+    timeout: int
+    instruct_template: str
+
+
+class EmotionMarkerConfig(ConfigNode):
+    """LLM 情绪标记（参考 tts_emotion_router 的 [EMO:xxx] 思路）。"""
+
+    enabled: bool
+    tag: str
+    prompt_hint: str
+
+
 class PluginConfig(ConfigNode):
     enabled: bool
+    provider: str
     auto: AutoConfig
     client: ClientConfig
     model: ModelConfig
@@ -151,6 +175,8 @@ class PluginConfig(ConfigNode):
     cache: CacheConfig
     scope: ScopeConfig
     agent_silence: AgentSilenceConfig
+    siliconflow: SiliconFlowConfig
+    emotion_marker: EmotionMarkerConfig
     entry_storage: list[dict[str, Any]]
 
     _plugin_name: str = "astrbot_plugin_GPT_SoVITS"
@@ -189,6 +215,30 @@ class PluginConfig(ConfigNode):
             _as.setdefault("window_seconds", 180)
             _as.setdefault("fallback_seconds", 60)
             _as.setdefault("log", True)
+
+        # 兼容旧配置：TTS 引擎（gsv 本地 / siliconflow 硅基流动）
+        cfg.setdefault("provider", "gsv")
+        if not isinstance(cfg.get("siliconflow"), MutableMapping):
+            cfg["siliconflow"] = {}
+        _sf = cfg["siliconflow"]
+        _sf.setdefault("api_key", "")
+        _sf.setdefault("base_url", "https://api.siliconflow.cn/v1")
+        _sf.setdefault("model", "FunAudioLLM/CosyVoice2-0.5B")
+        _sf.setdefault("voice", "FunAudioLLM/CosyVoice2-0.5B:claire")
+        _sf.setdefault("response_format", "wav")
+        _sf.setdefault("sample_rate", 24000)
+        _sf.setdefault("speed", 1.0)
+        _sf.setdefault("gain", 0.0)
+        _sf.setdefault("timeout", 60)
+        _sf.setdefault("instruct_template", "用{emotion}的语气说")
+
+        # 兼容旧配置：LLM 情绪标记
+        if not isinstance(cfg.get("emotion_marker"), MutableMapping):
+            cfg["emotion_marker"] = {}
+        _em = cfg["emotion_marker"]
+        _em.setdefault("enabled", True)
+        _em.setdefault("tag", "EMO")
+        _em.setdefault("prompt_hint", "")
 
         super().__init__(cfg)
         self.context = context

@@ -17,8 +17,10 @@ from .core.config import PluginConfig
 from .core.emotion import EmotionJudger
 from .core.entry import EntryManager
 from .core.local_data import LocalDataManager
+from .core.marker import EmotionMarker
 from .core.scope import ScopeManager
 from .core.service import GPTSoVITSService
+from .core.siliconflow import SiliconFlowClient
 from .core.translator import Translator
 
 class GPTSoVITSPlugin(Star):
@@ -28,9 +30,13 @@ class GPTSoVITSPlugin(Star):
         self.local_data = LocalDataManager(self.cfg)
         self.entry_mgr = EntryManager(self.cfg)
         self.client = GSVApiClient(self.cfg)
+        self.sf_client = SiliconFlowClient(self.cfg)
         self.judger = EmotionJudger(self.cfg)
         self.translator = Translator(self.cfg)
-        self.service = GPTSoVITSService(self.cfg, self.client, self.local_data)
+        self.service = GPTSoVITSService(
+            self.cfg, self.client, self.local_data, sf_client=self.sf_client
+        )
+        self.marker = EmotionMarker(self.cfg)
         self.scope = ScopeManager(self.cfg)
         # 每会话一把发送锁：保证同一会话内的消息严格串行，
         # 语音合成慢时后续消息会等待，而不是抢先发出导致因果错乱。
@@ -48,6 +54,7 @@ class GPTSoVITSPlugin(Star):
 
     async def terminate(self):
         await self.client.close()
+        await self.sf_client.close()
 
     @staticmethod
     def _to_record(res: GSVRequestResult) -> Record:
@@ -66,20 +73,56 @@ class GPTSoVITSPlugin(Star):
 
 
     async def _get_emotion_params(
-        self, event: AstrMessageEvent, text: str
+        self,
+        event: AstrMessageEvent,
+        text: str,
+        marker_label: str | None = None,
     ) -> dict | None:
         entry = None
 
-        if self.cfg.judge.enabled_llm:
+        # 1) 主 LLM 在回复开头写的 [EMO:情绪名]：优先级最高，零额外 LLM 调用
+        if marker_label:
+            entry = self.entry_mgr.get_entry(marker_label)
+
+        # 2) 兼容旧行为：单独调一次 LLM 判断情感
+        if entry is None and self.cfg.judge.enabled_llm:
             labels = self.entry_mgr.get_names()
             emotion = await self.judger.judge_emotion(event, text=text, labels=labels)
             if emotion:
                 entry = self.entry_mgr.get_entry(emotion)
 
+        # 3) 关键词兜底
         if entry is None:
             entry = self.entry_mgr.match_entry(text)
 
-        return entry.to_params() if entry else None
+        if entry is None:
+            return None
+
+        provider = (self.cfg.provider or "gsv").strip().lower()
+        if provider == "siliconflow":
+            sf = self.cfg.siliconflow
+            return entry.to_sf_params(
+                default_voice=sf.voice, instruct_template=sf.instruct_template
+            )
+        return entry.to_params()
+
+    @filter.on_llm_request()
+    async def on_llm_request(self, event: AstrMessageEvent, request) -> None:
+        """注入情绪标记提示词，让主 LLM 自己决定这条回复的情绪（[EMO:情绪名]）。"""
+        if not self.cfg.enabled or not self.marker.enabled:
+            return
+        try:
+            if not self.scope.is_allowed(event.unified_msg_origin):
+                return
+            names = self.entry_mgr.get_names()
+            if not names:
+                return
+            sp = getattr(request, "system_prompt", "") or ""
+            instr = self.marker.build_instruction(names)
+            if instr and instr not in sp:
+                request.system_prompt = (instr + "\n" + sp).strip() if sp else instr
+        except Exception as exc:
+            logger.warning(f"[GSV] 注入情绪标记提示词失败：{type(exc).__name__}: {exc}")
 
     @staticmethod
     def _turn_key(event: AstrMessageEvent) -> str:
@@ -169,6 +212,25 @@ class GPTSoVITSPlugin(Star):
         """
         if not self.cfg.enabled:
             return
+
+        result = event.get_result()
+        if not result:
+            return
+        chain = result.chain
+        if not chain:
+            return
+
+        # 先剥离 LLM 情绪标记（即使本条不合成语音，也不能让用户看到 [EMO:xxx]）
+        marker_label: str | None = None
+        if self.marker.enabled:
+            for seg in chain:
+                if isinstance(seg, Plain) and seg.text:
+                    cleaned, label = self.marker.parse(seg.text)
+                    if label and marker_label is None:
+                        marker_label = label
+                    if cleaned != seg.text:
+                        seg.text = cleaned
+
         if not self.scope.is_allowed(event.unified_msg_origin):
             return
 
@@ -182,12 +244,6 @@ class GPTSoVITSPlugin(Star):
 
         cfg = self.cfg.auto
 
-        result = event.get_result()
-        if not result:
-            return
-        chain = result.chain
-        if not chain:
-            return
         if cfg.only_llm_result and not result.is_llm_result():
             return
         if random.random() > cfg.tts_prob:
@@ -205,6 +261,8 @@ class GPTSoVITSPlugin(Star):
 
         # 合并所有Plain文本
         combined_text = "\n".join(plain_texts)
+        if not combined_text.strip():
+            return
 
         # 仅允许一定长度以下的文本通过
         if len(combined_text) > cfg.max_msg_len:
@@ -217,7 +275,9 @@ class GPTSoVITSPlugin(Star):
             # 注意：这里不能无条件 chain.clear()。
             # _synthesize_and_send 只在语音真正发送成功后才清空原链；
             # 合成失败时保留原链，交给正常流程把文字发出去。
-            await self._synthesize_and_send(event, chain, combined_text, umo)
+            await self._synthesize_and_send(
+                event, chain, combined_text, umo, marker_label=marker_label
+            )
 
     async def _synthesize_and_send(
         self,
@@ -225,9 +285,12 @@ class GPTSoVITSPlugin(Star):
         chain: list,
         combined_text: str,
         umo: str,
+        marker_label: str | None = None,
     ) -> None:
         """合成并发送：先语音后文字。失败时保持原链不动，交由正常流程发文字。"""
-        params = await self._get_emotion_params(event, combined_text)
+        params = await self._get_emotion_params(
+            event, combined_text, marker_label=marker_label
+        )
 
         # 合成文本 / 附带显示文本
         if self.cfg.translate.enabled:
@@ -343,16 +406,24 @@ class GPTSoVITSPlugin(Star):
         await self.service.restart()
 
     @filter.llm_tool()
-    async def gsv_tts(self, event: AstrMessageEvent, message: str = ""):
+    async def gsv_tts(
+        self,
+        event: AstrMessageEvent,
+        message: str = "",
+        emotion: str = "",
+    ):
         """
         用语音输出要讲的话
         Args:
             message(string): 要讲的话
+            emotion(string): 可选，情绪名（从已配置的情绪条目名里选，如 温柔/开心/生气），留空则自动判断
         """
         try:
             if not self.scope.is_allowed(event.unified_msg_origin):
                 return "当前会话已禁用语音功能"
-            params = await self._get_emotion_params(event, message)
+            message, marker_label = self.marker.parse(message)
+            label = marker_label or (emotion or "").strip() or None
+            params = await self._get_emotion_params(event, message, marker_label=label)
 
             if self.cfg.translate.enabled:
                 tts_text, display_text = await self.translator.prepare(event, message)

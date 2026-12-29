@@ -5,6 +5,20 @@
     "hint": "GPT-SoVITS 插件总开关，请在部署好 GPT-SoVITS 后再打开此开关",
     "default": true
   },
+  "provider": {
+    "description": "TTS 引擎",
+    "type": "string",
+    "hint": "gsv=本地 GPT-SoVITS（默认）；siliconflow=硅基流动 CosyVoice2-0.5B。切换后同样走日中互译逻辑（中文→日语合成→补中文原文）",
+    "options": [
+      "gsv",
+      "siliconflow"
+    ],
+    "labels": [
+      "本地 GPT-SoVITS",
+      "硅基流动 CosyVoice2"
+    ],
+    "default": "gsv"
+  },
   "auto": {
     "description": "调用配置",
     "type": "object",
@@ -471,6 +485,18 @@
               "step": 0.1
             },
             "default": 0.7
+          },
+          "voice": {
+            "description": "硅基流动音色",
+            "type": "string",
+            "hint": "provider=siliconflow 时用；留空使用 siliconflow.voice 默认音色。如 FunAudioLLM/CosyVoice2-0.5B:claire",
+            "default": ""
+          },
+          "instruct": {
+            "description": "硅基流动语气指令",
+            "type": "string",
+            "hint": "留空时按 siliconflow.instruct_template 用情绪名生成，如「用温柔的语气说」",
+            "default": ""
           }
         }
       }
@@ -557,6 +583,114 @@
         "type": "bool",
         "hint": "在 agent 任务中跳过合成时写一条 INFO 日志，便于排查；嫌日志多可关闭",
         "default": true
+      }
+    }
+  },
+  "siliconflow": {
+    "description": "硅基流动 TTS 配置",
+    "type": "object",
+    "hint": "provider=siliconflow 时生效，接口为 OpenAI 兼容的 /audio/speech",
+    "items": {
+      "api_key": {
+        "description": "API Key",
+        "type": "string",
+        "hint": "硅基流动控制台获取",
+        "default": ""
+      },
+      "base_url": {
+        "description": "API 地址",
+        "type": "string",
+        "default": "https://api.siliconflow.cn/v1"
+      },
+      "model": {
+        "description": "模型",
+        "type": "string",
+        "default": "FunAudioLLM/CosyVoice2-0.5B"
+      },
+      "voice": {
+        "description": "默认音色",
+        "type": "string",
+        "hint": "如 FunAudioLLM/CosyVoice2-0.5B:claire（温柔女声）、anna、diana、alex 等",
+        "default": "FunAudioLLM/CosyVoice2-0.5B:claire"
+      },
+      "response_format": {
+        "description": "音频格式",
+        "type": "string",
+        "options": [
+          "wav",
+          "mp3"
+        ],
+        "labels": [
+          "wav",
+          "mp3"
+        ],
+        "default": "wav"
+      },
+      "sample_rate": {
+        "description": "采样率",
+        "type": "int",
+        "hint": "wav 支持 8000/16000/24000/32000/44100",
+        "default": 24000
+      },
+      "speed": {
+        "description": "默认语速",
+        "type": "float",
+        "slider": {
+          "min": 0.25,
+          "max": 4.0,
+          "step": 0.05
+        },
+        "default": 1.0
+      },
+      "gain": {
+        "description": "音量增益 dB",
+        "type": "float",
+        "slider": {
+          "min": -10,
+          "max": 10,
+          "step": 0.5
+        },
+        "default": 0.0
+      },
+      "timeout": {
+        "description": "超时（秒）",
+        "type": "int",
+        "slider": {
+          "min": 10,
+          "max": 300,
+          "step": 1
+        },
+        "default": 60
+      },
+      "instruct_template": {
+        "description": "情绪语气指令模板",
+        "type": "string",
+        "hint": "硅基流动 CosyVoice2 支持用自然语言控制语气，写在 <|endofprompt|> 前。{emotion} 会被替换为情绪条目名（如 温柔）。留空表示不使用情绪指令",
+        "default": "用{emotion}的语气说"
+      }
+    }
+  },
+  "emotion_marker": {
+    "description": "LLM 情绪标记",
+    "type": "object",
+    "hint": "让主 LLM 在回复开头写 [EMO:情绪名]（从情绪条目名称里选），插件解析后剥离标记并按情绪条目取参数（音色/参考音频/语速）",
+    "items": {
+      "enabled": {
+        "description": "启用情绪标记",
+        "type": "bool",
+        "default": true
+      },
+      "tag": {
+        "description": "标记标签",
+        "type": "string",
+        "hint": "默认 EMO，即 [EMO:情绪名]",
+        "default": "EMO"
+      },
+      "prompt_hint": {
+        "description": "自定义注入提示词",
+        "type": "string",
+        "hint": "留空自动生成；可使用内置说明",
+        "default": ""
       }
     }
   }

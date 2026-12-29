@@ -150,6 +150,53 @@ python3 api_v2.py
 
 ---
 
+
+---
+
+## 5.1 TTS 引擎：本地 GPT-SoVITS / 硅基流动
+
+`provider` 可选：
+
+- `gsv`（默认）：本地 GPT-SoVITS，行为与之前版本完全一致。
+- `siliconflow`：调用硅基流动 `/v1/audio/speech`（模型 `FunAudioLLM/CosyVoice2-0.5B`）。
+  其余逻辑（日语合成 + 中文文本、缓存、黑白名单、agent 静音、会话串行）完全共用。
+
+`siliconflow` 配置：
+
+| 字段 | 说明 | 默认值 |
+| --- | --- | --- |
+| `siliconflow.api_key` | 硅基流动 API Key | - |
+| `siliconflow.model` | 模型 | `FunAudioLLM/CosyVoice2-0.5B` |
+| `siliconflow.voice` | 默认音色 | `FunAudioLLM/CosyVoice2-0.5B:claire` |
+| `siliconflow.instruct_template` | 情绪语气指令模板（`{emotion}` 替换为情绪条目名，写在 `<\|endofprompt\|>` 之前） | `用{emotion}的语气说` |
+
+情绪条目（`entry_storage`）里可填 `voice`（该情绪的硅基流动音色，留空用默认值）和
+`instruct`（该情绪的语气指令，留空按模板生成）。
+
+> 注：`text_lang` / `ref_audio_path` / `prompt_text` 等本地 GSV 参数在 `siliconflow` 下不使用。
+
+---
+
+## 5.2 LLM 情绪标记（`emotion_marker`）
+
+参考 `astrbot_plugin_tts_emotion_router` 的思路，但只保留精华：让主 LLM 自己输出情绪标记，
+插件解析后按情绪条目取参数（本地 GSV 用参考音频/语速，硅基流动用音色/语速/语气指令）。
+
+- 在 `on_llm_request` 时向系统提示词注入提示：
+  `请在回复开头输出 [EMO:情绪名]，情绪名从 温柔、开心、生气 中选`
+  （`prompt_hint` 留空自动生成，可自定义）。
+- 回复里 `[EMO:温柔]` 会被解析并从文本里删掉，用户看不到，也不会进 TTS 文本。
+- 情绪选择优先级：**情绪标记 > `judge.enabled_llm` > 关键词匹配**。
+- `gsv` 工具（LLM Tool）多了一个可选参数 `emotion`，可以显式指定情绪名。
+
+| 字段 | 说明 | 默认值 |
+| --- | --- | --- |
+| `emotion_marker.enabled` | 启用情绪标记 | `true` |
+| `emotion_marker.tag` | 标记标签 | `EMO` |
+| `emotion_marker.prompt_hint` | 自定义注入的提示词，留空自动生成 | `""` |
+
+---
+
 ## 6. 配置速查
 
 ### 6.1 基础配置
