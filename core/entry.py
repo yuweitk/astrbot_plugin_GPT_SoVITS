@@ -19,31 +19,52 @@ class EmotionEntry(ConfigNode):
     speed_factor: float
     fragment_interval: float
     voice: str | None
-    instruct: str | None
 
     def __init__(self, data: dict[str, Any]):
         super().__init__(data)
         self.ref_audio_path = PluginConfig.normalize_path(self.ref_audio_path)
+
+    @property
+    def speed_multiplier(self) -> float:
+        """情绪语速系数 —— 相对「全局基准语速」的倍率。
+
+        规则（参考 emotion_router 的 speed_map 分层思路）：
+        - 全局基准语速只由 `default_params.speed_factor`（gsv）/
+          `siliconflow.speed`（硅基流动）这一个旋钮控制；
+        - 情绪条目里的 speed_factor 是**相对系数**：1.0 = 不调整，
+          <1.0 更慢，>1.0 更快；
+        - 最终语速 = 全局基准语速 × 本系数（在 service 层计算并做范围钳制）；
+        - 缺省 / 0 / 非法值按 1.0 处理（即跟随全局语速，不做情绪偏移）。
+        """
+        try:
+            value = float(self.speed_factor)
+        except (TypeError, ValueError):
+            return 1.0
+        if value <= 0:
+            return 1.0
+        return value
 
     def to_params(self) -> dict[str, Any]:
         return {
             "ref_audio_path": self.ref_audio_path,
             "prompt_text": self.prompt_text,
             "prompt_lang": self.prompt_lang,
-            "speed_factor": self.speed_factor,
+            # 注意：这里是「情绪语速系数」，不是最终语速；
+            # 最终语速由 service 层 = 全局基准语速 × 系数 得到。
+            "speed_factor": self.speed_multiplier,
             "fragment_interval": self.fragment_interval,
         }
 
-    def to_sf_params(self, default_voice: str = "", instruct_template: str = "") -> dict[str, Any]:
-        """硅基流动 TTS 的参数：音色 / 语速 / 语气指令。"""
+    def to_sf_params(self, default_voice: str = "") -> dict[str, Any]:
+        """硅基流动 TTS 的参数：音色 / 语速系数。
+
+        注：CosyVoice2 的「语气指令」（<|endofprompt|> 前缀）在日语文本上
+        会复读/生成 24s 长音频（实测中/日指令都一样），已整体移除。
+        """
         voice = (self.voice or "").strip() or default_voice
-        instruct = (self.instruct or "").strip()
-        if not instruct and instruct_template and self.name:
-            instruct = instruct_template.format(emotion=self.name)
         return {
             "voice": voice,
-            "speed": self.speed_factor,
-            "instruct": instruct,
+            "speed_factor": self.speed_multiplier,
         }
 
 

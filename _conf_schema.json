@@ -240,9 +240,9 @@
         "default": true
       },
       "speed_factor": {
-        "description": "语速倍数",
+        "description": "全局基准语速（主旋钮）",
         "type": "float",
-        "hint": "1.0 为原速",
+        "hint": "provider=gsv 时生效。最终语速 = 本值 × 情绪条目里的语速系数；1.0 为原速",
         "slider": {
           "min": 0.5,
           "max": 2.0,
@@ -465,9 +465,9 @@
             "default": "zh"
           },
           "speed_factor": {
-            "description": "语速倍数",
+            "description": "语速系数（相对全局）",
             "type": "float",
-            "hint": "1.0 为原速",
+            "hint": "1.0 = 跟随全局基准语速；<1 更慢，>1 更快。最终语速 = 全局基准语速 × 本系数",
             "slider": {
               "min": 0.5,
               "max": 2,
@@ -490,12 +490,6 @@
             "description": "硅基流动音色",
             "type": "string",
             "hint": "provider=siliconflow 时用；留空使用 siliconflow.voice 默认音色。如 FunAudioLLM/CosyVoice2-0.5B:claire",
-            "default": ""
-          },
-          "instruct": {
-            "description": "硅基流动语气指令",
-            "type": "string",
-            "hint": "留空时按 siliconflow.instruct_template 用情绪名生成，如「用温柔的语气说」",
             "default": ""
           }
         }
@@ -633,8 +627,9 @@
         "default": 24000
       },
       "speed": {
-        "description": "默认语速",
+        "description": "全局基准语速（主旋钮）",
         "type": "float",
+        "hint": "最终语速 = 本值 × 情绪条目的语速系数；1.0 为原速，>1 更快，<1 更慢",
         "slider": {
           "min": 0.25,
           "max": 4.0,
@@ -661,12 +656,6 @@
           "step": 1
         },
         "default": 60
-      },
-      "instruct_template": {
-        "description": "情绪语气指令模板",
-        "type": "string",
-        "hint": "硅基流动 CosyVoice2 支持用自然语言控制语气，写在 <|endofprompt|> 前。{emotion} 会被替换为情绪条目名（如 温柔）。留空表示不使用情绪指令",
-        "default": "用{emotion}的语气说"
       }
     }
   },

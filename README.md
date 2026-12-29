@@ -168,10 +168,11 @@ python3 api_v2.py
 | `siliconflow.api_key` | 硅基流动 API Key | - |
 | `siliconflow.model` | 模型 | `FunAudioLLM/CosyVoice2-0.5B` |
 | `siliconflow.voice` | 默认音色 | `FunAudioLLM/CosyVoice2-0.5B:claire` |
-| `siliconflow.instruct_template` | 情绪语气指令模板（`{emotion}` 替换为情绪条目名，写在 `<\|endofprompt\|>` 之前） | `用{emotion}的语气说` |
+| `siliconflow.speed` | **全局基准语速**（最终语速 = 本值 × 情绪条目的语速系数） | `1.0` |
 
-情绪条目（`entry_storage`）里可填 `voice`（该情绪的硅基流动音色，留空用默认值）和
-`instruct`（该情绪的语气指令，留空按模板生成）。
+情绪条目（`entry_storage`）里可填 `voice`（该情绪的硅基流动音色，留空用默认值）。
+注：CosyVoice2 的「语气指令」（`<|endofprompt|>` 前缀）在日语文本上会复读/拉出 20s+
+的音频，已整体移除，不再提供该项。
 
 > 注：`text_lang` / `ref_audio_path` / `prompt_text` 等本地 GSV 参数在 `siliconflow` 下不使用。
 
@@ -180,7 +181,7 @@ python3 api_v2.py
 ## 5.2 LLM 情绪标记（`emotion_marker`）
 
 参考 `astrbot_plugin_tts_emotion_router` 的思路，但只保留精华：让主 LLM 自己输出情绪标记，
-插件解析后按情绪条目取参数（本地 GSV 用参考音频/语速，硅基流动用音色/语速/语气指令）。
+插件解析后按情绪条目取参数（本地 GSV 用参考音频/语速，硅基流动用音色/语速系数）。
 
 - 在 `on_llm_request` 时向系统提示词注入提示：
   `请在回复开头输出 [EMO:情绪名]，情绪名从 温柔、开心、生气 中选`
@@ -229,7 +230,7 @@ python3 api_v2.py
 | `prompt_text` | 参考音频对应文本 | 建议与参考音频内容一致 |
 | `prompt_lang` | 参考文本语言 | 与 `prompt_text` 保持一致 |
 | `top_k` / `top_p` / `temperature` | 采样参数 | 控制随机性与稳定性 |
-| `speed_factor` | 语速倍率 | `1.0` 为原速 |
+| `speed_factor` | 全局基准语速（主旋钮） | `1.0` 为原速；最终语速 = 本值 × 情绪条目的语速系数 |
 | `fragment_interval` | 语句片段间隔（秒） | 值越小节奏越紧凑 |
 | `media_type` | 输出音频格式 | `wav/mp3/ogg`（建议 `wav`） |
 | `text_split_method` / `batch_size` / `parallel_infer` 等 | 长文本和性能相关参数 | 按显存与效果微调 |
@@ -244,7 +245,7 @@ python3 api_v2.py
 | `entry_storage[].keywords` | 触发关键词列表 | 文本包含任一关键词即命中 |
 | `entry_storage[].ref_audio_path` | 该情绪使用的参考音频 | 可与默认参考音频不同 |
 | `entry_storage[].prompt_text/prompt_lang` | 该参考音频对应文本和语言 | 建议准确填写 |
-| `entry_storage[].speed_factor/fragment_interval` | 该情绪下语速与间隔 | 用于塑造语气差异 |
+| `entry_storage[].speed_factor/fragment_interval` | 情绪语速系数（相对全局语速）与间隔 | `1.0`=跟随全局；<1 更慢，>1 更快 |
 
 ### 6.5 缓存配置（`cache`）
 

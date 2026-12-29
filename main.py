@@ -101,9 +101,7 @@ class GPTSoVITSPlugin(Star):
         provider = (self.cfg.provider or "gsv").strip().lower()
         if provider == "siliconflow":
             sf = self.cfg.siliconflow
-            return entry.to_sf_params(
-                default_voice=sf.voice, instruct_template=sf.instruct_template
-            )
+            return entry.to_sf_params(default_voice=sf.voice)
         return entry.to_params()
 
     @filter.on_llm_request()
@@ -393,8 +391,23 @@ class GPTSoVITSPlugin(Star):
         """查看当前会话的 UMO 与语音开关状态"""
         umo = event.unified_msg_origin
         agent_state = "agent 任务中（不合成语音）" if self._in_agent_task(event) else "普通会话（按概率合成）"
+
+        # 语速 = 全局基准语速 × 情绪语速系数（便于确认改动是否生效）
+        provider = (self.cfg.provider or "gsv").strip().lower()
+        if provider == "siliconflow":
+            base_speed = self.cfg.siliconflow.speed
+        else:
+            base_speed = self.cfg.default_params.get("speed_factor", 1.0)
+        parts = [
+            f"{e.name}×{e.speed_multiplier:g}={float(base_speed or 1.0) * e.speed_multiplier:g}"
+            for e in self.entry_mgr.entries
+        ]
+        speed_info = f"全局基准语速：{base_speed}（{provider}）"
+        if parts:
+            speed_info += "\n最终语速：" + " / ".join(parts)
+
         yield event.plain_result(
-            f"当前会话 UMO：{umo}\n{self.scope.describe(umo)}\n模式：{agent_state}"
+            f"当前会话 UMO：{umo}\n{self.scope.describe(umo)}\n模式：{agent_state}\n{speed_info}"
         )
 
     @filter.command("重启GSV", alias={"重启gsv"})

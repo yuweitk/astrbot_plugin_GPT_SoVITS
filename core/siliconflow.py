@@ -29,7 +29,6 @@ class SiliconFlowClient:
         *,
         voice: str = "",
         speed: float = 1.0,
-        instruct: str = "",
     ) -> GSVRequestResult:
         if not self.cfg.api_key:
             return GSVRequestResult(ok=False, error="硅基流动 API Key 未配置", text=text)
@@ -38,10 +37,9 @@ class SiliconFlowClient:
         if not voice:
             return GSVRequestResult(ok=False, error="未配置硅基流动 voice", text=text)
 
-        content = f"{instruct}<|endofprompt|>{text}" if instruct else text
         payload = {
             "model": self.cfg.model,
-            "input": content,
+            "input": text,
             "voice": voice,
             "response_format": self.cfg.response_format,
             "sample_rate": int(self.cfg.sample_rate),
