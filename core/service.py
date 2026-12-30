@@ -7,7 +7,7 @@ from .client import GSVApiClient, GSVRequestResult
 from .config import PluginConfig
 from .local_data import LocalDataManager
 from .siliconflow import SiliconFlowClient
-from .wavutil import append_tail_silence, concat_wav_segments
+from .wavutil import append_tail_silence, concat_wav_segments, squash_long_silences
 
 import re
 
@@ -252,6 +252,8 @@ class GPTSoVITSService:
             "tail_ms": 350,
             # 分段合成的段长也进缓存键（改段长要重新合成）
             "split_max": split_max,
+            # 静音压缩版本位：加「压过长静音」后旧缓存作废
+            "squash_ms": 350,
         }
         cached_audio = self.local_data.get_cached_audio(cache_params)
         if cached_audio:
@@ -286,7 +288,7 @@ class GPTSoVITSService:
             if failed is not None:
                 result = failed
             else:
-                merged = concat_wav_segments(parts)
+                merged = concat_wav_segments(parts, gap_ms=250)
                 if merged:
                     result = GSVRequestResult(ok=True, data=merged, text=text)
                 else:
@@ -296,6 +298,15 @@ class GPTSoVITSService:
         elapsed = time.monotonic() - t0
 
         if bool(result):
+            # 分段拼接后的中间空白会叠得很长（段尾自然静音 + 拼接 gap + 段首静音，
+            # 实测偶发 4~5s）：统一把「超过 350ms 的静音段」压到 350ms（只压静音不动语音）
+            squashed, sinfo = squash_long_silences(result.data or b"")
+            if sinfo.get("squashed"):
+                result.data = squashed
+                logger.info(
+                    f"[SF-TTS] 压缩过长静音: -{sinfo['removed_ms'] / 1000:.1f}s"
+                    f"（{sinfo['before_ms'] / 1000:.1f}s → {sinfo['after_ms'] / 1000:.1f}s）"
+                )
             # 结尾静音只有 0.1~0.2s，听感像话没说完就断了：统一补 350ms 收尾留白（只补不削）
             result.data = append_tail_silence(result.data or b"")
             cache_path = self.local_data.save_audio(result.data, cache_params)

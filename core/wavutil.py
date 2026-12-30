@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import array
 import struct
 
 DEFAULT_TAIL_MS = 350
@@ -96,3 +97,70 @@ def concat_wav_segments(parts: list[bytes], gap_ms: int = 350) -> bytes:
         return b""
     ch, sr, bits = base
     return _build_wav(b"".join(pcm_chunks), ch, sr, bits)
+
+
+def squash_long_silences(
+    data: bytes,
+    *,
+    max_ms: int = 350,
+    threshold_ratio: float = 0.02,
+    abs_floor: int = 150,
+    frame_ms: int = 20,
+) -> tuple[bytes, dict]:
+    """把「过长的静音段」压到 max_ms 以内（只动静音，不碰语音）。
+
+    分段合成拼接后中间空白会叠得很长（段尾自然静音 + 拼接 gap + 段首静音，
+    实测偶发 4~5s）；这里把任何超过 max_ms 的静音段统一压到 max_ms。
+    返回 (处理后的 wav, 诊断信息)。解析失败原样返回。
+    """
+    parsed = _parse_pcm16_wav(data)
+    if parsed is None:
+        return data, {"squashed": False, "reason": "not_pcm16_wav"}
+    ch, sr, bits, pcm = parsed
+    frame_bytes = max(1, sr * frame_ms // 1000) * ch * (bits // 8)
+    n_frames = len(pcm) // frame_bytes
+    if n_frames <= 0:
+        return data, {"squashed": False, "reason": "empty_pcm"}
+
+    import array
+    samples = array.array("h")
+    samples.frombytes(pcm[: n_frames * frame_bytes])
+    peak = max((abs(v) for v in samples), default=0)
+    threshold = max(int(peak * threshold_ratio), abs_floor)
+    per_frame = frame_bytes // 2
+
+    silent = []
+    for idx in range(n_frames):
+        base = idx * per_frame
+        chunk = samples[base : base + per_frame]
+        rms = (sum(v * v for v in chunk) / per_frame) ** 0.5 if per_frame else 0
+        silent.append(rms <= threshold)
+
+    max_frames = max(1, max_ms // frame_ms)
+    kept: list[bytes] = []
+    removed_ms = 0
+    i = 0
+    while i < n_frames:
+        if not silent[i]:
+            kept.append(pcm[i * frame_bytes : (i + 1) * frame_bytes])
+            i += 1
+            continue
+        j = i
+        while j < n_frames and silent[j]:
+            j += 1
+        run = j - i
+        keep = run if run <= max_frames else max_frames
+        if run > keep:
+            removed_ms += (run - keep) * frame_ms
+        kept.append(pcm[i * frame_bytes : (i + keep) * frame_bytes])
+        i = j
+
+    out_pcm = b"".join(kept)
+    if not removed_ms:
+        return data, {"squashed": False, "removed_ms": 0}
+    return _build_wav(out_pcm, ch, sr, bits), {
+        "squashed": True,
+        "removed_ms": removed_ms,
+        "before_ms": n_frames * frame_ms,
+        "after_ms": n_frames * frame_ms - removed_ms,
+    }
