@@ -7,7 +7,53 @@ from .client import GSVApiClient, GSVRequestResult
 from .config import PluginConfig
 from .local_data import LocalDataManager
 from .siliconflow import SiliconFlowClient
-from .wavutil import append_tail_silence
+from .wavutil import append_tail_silence, concat_wav_segments
+
+import re
+
+# 句子结束符（用于长文本分段）
+_SENT_END_RE = re.compile(r"(?<=[。！？!?…])")
+
+
+def split_text_for_tts(text: str, max_chars: int = 60) -> list[str]:
+    """把日语长文本按句切成 <= max_chars 的小段（每段约 12 秒）。
+
+    背景：CosyVoice2 单次生成很长的文本时，音频后段（约 80~90% 处）偶发
+    「重音/杂音」的短促 glitch；切成短段逐段合成再拼接可以规避。
+    max_chars <= 0 或文本不长 → 原样返回单段。
+    """
+    text = (text or "").strip()
+    if not text:
+        return []
+    if max_chars <= 0 or len(text) <= max_chars:
+        return [text]
+
+    sentences = [s.strip() for s in _SENT_END_RE.split(text) if s.strip()]
+    chunks: list[str] = []
+    cur = ""
+    for sent in sentences:
+        # 单句过长：优先在顿号/逗号/空格处断开，再不行硬切
+        while len(sent) > max_chars:
+            cut = -1
+            for sep in ("、", "，", ",", " "):
+                idx = sent.rfind(sep, 0, max_chars)
+                if idx > cut:
+                    cut = idx
+            cut = max_chars if cut <= 0 else cut + 1
+            piece, sent = sent[:cut], sent[cut:]
+            if cur:
+                chunks.append(cur)
+                cur = ""
+            chunks.append(piece)
+        if len(cur) + len(sent) <= max_chars:
+            cur += sent
+        else:
+            if cur:
+                chunks.append(cur)
+            cur = sent
+    if cur:
+        chunks.append(cur)
+    return chunks or [text]
 
 # 语速合法区间（超出会被钳制并打 warning）
 GSV_SPEED_RANGE = (0.5, 2.0)     # 本地 GPT-SoVITS 的 speed_factor
@@ -190,6 +236,11 @@ class GPTSoVITSService:
             f"[SF-TTS] 语速: {speed} = 全局基准 {base_speed} × 情绪系数 {mult}"
         )
 
+        try:
+            split_max = int(getattr(sf, "split_max_chars", 60))
+        except (TypeError, ValueError):
+            split_max = 60
+
         cache_params = {
             "provider": "siliconflow",
             "model": sf.model,
@@ -199,6 +250,8 @@ class GPTSoVITSService:
             "media_type": sf.response_format or "wav",
             # 缓存版本位：加了 350ms 尾部留白后旧缓存（无留白）作废重新合成
             "tail_ms": 350,
+            # 分段合成的段长也进缓存键（改段长要重新合成）
+            "split_max": split_max,
         }
         cached_audio = self.local_data.get_cached_audio(cache_params)
         if cached_audio:
@@ -208,12 +261,38 @@ class GPTSoVITSService:
                 ok=True, data=cached_data, text=text, file_path=str(cache_path)
             )
 
+        segments = split_text_for_tts(text, split_max)
         logger.debug(
             f"向硅基流动发起 TTS 请求: model={sf.model} voice={voice} "
-            f"speed={speed} 文本长度={len(text)}"
+            f"speed={speed} 文本长度={len(text)} 分段数={len(segments)}"
         )
         t0 = time.monotonic()
-        result = await self.sf_client.tts(text, voice=voice, speed=speed)
+        if len(segments) <= 1:
+            result = await self.sf_client.tts(text, voice=voice, speed=speed)
+        else:
+            # 长文本：按句分段逐段合成，再拼回一条（规避长音频后段的偶发重音/杂音）
+            logger.info(
+                f"[SF-TTS] 长文本分段合成: {len(text)} 字 → {len(segments)} 段"
+                f"（{', '.join(str(len(s)) for s in segments)} 字）"
+            )
+            parts: list[bytes] = []
+            failed = None
+            for seg in segments:
+                r = await self.sf_client.tts(seg, voice=voice, speed=speed)
+                if not bool(r):
+                    failed = r
+                    break
+                parts.append(r.data or b"")
+            if failed is not None:
+                result = failed
+            else:
+                merged = concat_wav_segments(parts)
+                if merged:
+                    result = GSVRequestResult(ok=True, data=merged, text=text)
+                else:
+                    result = GSVRequestResult(
+                        ok=False, error="分段音频拼接失败", text=text
+                    )
         elapsed = time.monotonic() - t0
 
         if bool(result):

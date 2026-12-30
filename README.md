@@ -169,6 +169,7 @@ python3 api_v2.py
 | `siliconflow.model` | 模型 | `FunAudioLLM/CosyVoice2-0.5B` |
 | `siliconflow.voice` | 默认音色 | `FunAudioLLM/CosyVoice2-0.5B:claire` |
 | `siliconflow.speed` | **全局基准语速**（最终语速 = 本值 × 情绪条目的语速系数） | `1.0` |
+| `siliconflow.split_max_chars` | 长文本分段阈值（字，约 12 秒/段；超过就按句切段逐段合成再拼接，`0` 关闭） | `60` |
 
 情绪条目（`entry_storage`）里可填 `voice`（该情绪的硅基流动音色，留空用默认值）。
 注：CosyVoice2 的「语气指令」（`<|endofprompt|>` 前缀）在日语文本上会复读/拉出 20s+

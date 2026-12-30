@@ -152,6 +152,7 @@ class SiliconFlowConfig(ConfigNode):
     speed: float
     gain: float
     timeout: int
+    split_max_chars: int
 
 
 class EmotionMarkerConfig(ConfigNode):
@@ -229,6 +230,7 @@ class PluginConfig(ConfigNode):
         _sf.setdefault("speed", 1.0)
         _sf.setdefault("gain", 0.0)
         _sf.setdefault("timeout", 60)
+        _sf.setdefault("split_max_chars", 60)
 
         # 兼容旧配置：LLM 情绪标记
         if not isinstance(cfg.get("emotion_marker"), MutableMapping):

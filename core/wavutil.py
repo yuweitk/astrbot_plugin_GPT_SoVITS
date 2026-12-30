@@ -66,3 +66,33 @@ def append_tail_silence(data: bytes, ms: int = DEFAULT_TAIL_MS) -> bytes:
     frames = round(sr * max(0, ms) / 1000)
     silence = b"\x00" * frames * ch * (bits // 8)
     return _build_wav(pcm + silence, ch, sr, bits)
+
+
+def concat_wav_segments(parts: list[bytes], gap_ms: int = 350) -> bytes:
+    """把多段 PCM16 WAV 拼成一段标准 WAV，段与段之间插 gap_ms 静音。
+
+    分段合成（长文本按句切段）后用这个拼回一条语音。
+    解析失败的段会被跳过；全部失败返回 b""。
+    """
+    base = None
+    pcm_chunks: list[bytes] = []
+    for part in parts:
+        parsed = _parse_pcm16_wav(part)
+        if parsed is None:
+            continue
+        ch, sr, bits, pcm = parsed
+        if len(pcm) % 2:
+            pcm = pcm[:-1]
+        if base is None:
+            base = (ch, sr, bits)
+        elif base != (ch, sr, bits):
+            # 同模型同参数下不会出现；格式不一致直接跳过避免拼出坏音频
+            continue
+        if pcm_chunks and gap_ms > 0:
+            frames = round(sr * gap_ms / 1000)
+            pcm_chunks.append(b"\x00" * frames * ch * (bits // 8))
+        pcm_chunks.append(pcm)
+    if base is None or not pcm_chunks:
+        return b""
+    ch, sr, bits = base
+    return _build_wav(b"".join(pcm_chunks), ch, sr, bits)

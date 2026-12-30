@@ -656,6 +656,17 @@
           "step": 1
         },
         "default": 60
+      },
+      "split_max_chars": {
+        "description": "长文本分段阈值（字）",
+        "type": "int",
+        "hint": "超过该字数就按句号等切成小段逐段合成再拼接，规避长音频后段偶发的重音/杂音；每段约 12 秒。填 0 关闭分段",
+        "slider": {
+          "min": 0,
+          "max": 200,
+          "step": 5
+        },
+        "default": 60
       }
     }
   },
