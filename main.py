@@ -308,7 +308,7 @@ class GPTSoVITSPlugin(Star):
             return
 
         # 先发语音
-        if await self._send_by_platform(umo, [record]):
+        if await self._send_reply_or_platform(event, umo, [record]):
             logger.info("[GSV] 语音已发送")
         else:
             logger.warning("[GSV] 语音发送失败")
@@ -327,13 +327,42 @@ class GPTSoVITSPlugin(Star):
                 note = display_text
         if note:
             await asyncio.sleep(0.6)
-            if await self._send_by_platform(umo, [Plain(note)]):
+            if await self._send_reply_or_platform(event, umo, [Plain(note)]):
                 logger.info("[GSV] 文字已发送")
             else:
                 logger.warning("[GSV] 文字发送失败")
 
         # 清空原链，避免 respond 阶段重复发送同一内容
         chain.clear()
+
+    async def _send_reply_or_platform(
+        self, event: AstrMessageEvent, umo: str, components: list
+    ) -> bool:
+        """优先走事件被动回复（带触发消息 msg_id），失败再退回平台主动发送。
+
+        QQ 官方群聊里 send_by_session 不带 msg_id 会被算作主动消息，
+        群没开「主动在群聊内发言」就直接 40034105；而 event.send 用的是
+        本条触发消息的 msg_id，属于被动回复，不受该开关限制。
+        """
+        if await self._send_via_event(event, components):
+            return True
+        logger.info("[GSV] 事件回复失败，退回平台主动发送")
+        return await self._send_by_platform(umo, components)
+
+    async def _send_via_event(
+        self, event: AstrMessageEvent, components: list
+    ) -> bool:
+        """用当前事件回复（被动回复，绑定触发消息的 msg_id）。"""
+        try:
+            send = getattr(event, "send", None)
+            if send is None:
+                return False
+            # 清掉上一次可能残留的 send_buffer，避免合并发送
+            await event.send(event.chain_result(list(components)))
+            return True
+        except Exception as exc:
+            logger.warning(f"[GSV] 事件回复发送失败：{type(exc).__name__}: {exc}")
+            return False
 
     async def _send_by_platform(self, umo: str, components: list) -> bool:
         """用平台主动发送，不依赖事件生命周期与 msg_id 时效。"""
